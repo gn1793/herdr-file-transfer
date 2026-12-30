@@ -1,0 +1,11 @@
+.DS_Store
+node_modules/
+*.zip
+*.log
+.env
+.env.*
+*.pem
+*.key
+.ssh/
+.codex/
+*.herdr-part

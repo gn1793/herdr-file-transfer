@@ -1,0 +1,14 @@
+{
+  "name": "herdr-file-transfer",
+  "version": "1.0.0",
+  "description": "Standalone terminal file transfer for Herdr and OpenSSH",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node cli/hft.mjs",
+    "install:cli": "node install.mjs",
+    "install:standalone": "node install.mjs --no-shortcut"
+  }
+}
