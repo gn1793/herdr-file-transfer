@@ -1,14 +1,18 @@
 {
-  "name": "herdr-file-transfer",
-  "version": "1.0.0",
-  "description": "Standalone terminal file transfer for Herdr and OpenSSH",
+  "name": "herdr-myfunction",
+  "version": "1.1.0-rc.1",
+  "description": "Independent Herdr popups for SSH file transfer and read-only AI conversations",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node cli/hft.mjs",
     "install:cli": "node install.mjs",
-    "install:standalone": "node install.mjs --no-shortcut"
+    "install:standalone": "node install.mjs --no-shortcut",
+    "test": "node --test tests/*.test.mjs",
+    "test:viewer": "cd features/rich-viewer && python3 -B -m unittest markdown_tests source_tests viewer_tests"
   }
 }

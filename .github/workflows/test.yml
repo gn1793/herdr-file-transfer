@@ -1,0 +1,67 @@
+name: Test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install SVG tools on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+      - name: Install SVG tools on macOS
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v pkg-config >/dev/null || ! pkg-config --atleast-version=2.52 librsvg-2.0; then
+            brew install librsvg pkg-config
+          fi
+
+      - run: npm test
+      - run: npm run test:viewer
+
+      - name: Test both installed features outside the checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOME="$(mktemp -d "$RUNNER_TEMP/hmf.XXXXXX")"
+          export HOME
+          unset HERDR_CONFIG_PATH XDG_CONFIG_HOME HRV_MATHJAX
+          ./hmf install --all --no-shortcut --no-reload
+          ./hmf doctor
+          "$HOME/.local/bin/hft" --help
+          cd "$HOME/.local/share/herdr-rich-viewer"
+          python3 -I -B - <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path.cwd()))
+          from graphics import PNG, Renderer
+
+          renderer = Renderer()
+          try:
+              cols, rows, image = renderer.formula(r'\frac{1}{n}\sum_{i=1}^{n}x_i', 80, 16, 17, 34, 1)
+              assert cols > 0 and rows > 0 and image.startswith(PNG)
+          finally:
+              renderer.close()
+          PY

@@ -1,0 +1,8 @@
+{
+  "name": "herdr-rich-viewer",
+  "private": true,
+  "description": "Pinned local math renderer for the read-only Herdr transcript viewer",
+  "dependencies": {
+    "mathjax": "3.2.2"
+  }
+}

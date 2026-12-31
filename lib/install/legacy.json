@@ -1,0 +1,46 @@
+{
+  "file-transfer": {
+    "cli/hft.mjs": [
+      "e900837065c1f15ec1c9735b7bc36cfa288fc9cbc5c738040a94503c02b078d7"
+    ],
+    "cli/ssh-picker.mjs": [
+      "09500fa45d8ee4e7dd3875e8141925492634abcf9839c4935529fe8e4140f664",
+      "315c30806cbfeb6fd4506e1e933fcbce3cf263375233627cf572b2e146f86ea8"
+    ],
+    "cli/tui.mjs": [
+      "bbea3277b83c2943356dc26617c9fe988e82aeef3763473441512849ce2958cb"
+    ]
+  },
+  "rich-viewer": {
+    "viewer.py": [
+      "8dd5df957650d6dd6717e0c5a9442be6125b992a134ec231f72439360e2003db"
+    ],
+    "source.py": [
+      "b650dfa5e11bba05a2f1eb73d67bc226fe62b5082945ac6ded1eaa276f818d30"
+    ],
+    "markdown_view.py": [
+      "688e723071d8ca3f6b0f7305db5f8a87f96ed0c061a442d472f79ef1c92d689b"
+    ],
+    "demo.py": [
+      "13135d8eeb3e676709293864dd3fd49f0ac015c6826a201de94e59ad8d6a1bd0"
+    ],
+    "graphics.py": [
+      "306b18df547c332d7ee05b0d05ecd47c076e5d3bac11731c27530d824c83cf66"
+    ],
+    "engine.js": [
+      "f5545f68228e1c56563b891277343872cf429cd3edbafb9bdebc61dac19723cb"
+    ],
+    "node-worker.cjs": [
+      "a5f1392012e600724c6851e1e50102257584d047a9501240dae029987c9c5bd3"
+    ],
+    "rich-viewer": [
+      "8d9d292a6e0213d28a45afecc7baf29a9440c9d2b084f702b87f2417d0616a41"
+    ],
+    "hrv-render": [
+      "14f2618c511ef73c3a3650f94dde66bdbc97c1a932f0c65bcb1a1d5bb5da4b3f"
+    ],
+    "hrv-image": [
+      "122511efce8cb343b8f4d9595174ca03d79b0c037cc454c7578bf0dad4d19df2"
+    ]
+  }
+}

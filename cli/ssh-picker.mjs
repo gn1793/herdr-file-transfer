@@ -84,7 +84,7 @@ async function choose(herdr) {
     start = Math.max(0, Math.min(start, items.length-count, index));
     if (index >= start+count) start = index-count+1;
     const lines = [
-      esc+'1;36m'+clip('  HFT   /   MacBook  ↔  SSH',width)+esc+'0m',
+      esc+'1;36m'+clip('  HFT   /   Local    ↔  SSH',width)+esc+'0m',
       clip('  Select the right panel     '+(index+1)+' / '+items.length,width), ''
     ];
     firstRow = lines.length;
@@ -158,7 +158,7 @@ async function choose(herdr) {
         const a = (await rl.question('OpenSSH alias (Enter to cancel) > ')).trim();
         if (!a) return;
         if (aliasOk(a)) return a;
-        console.log('Enter a host alias such as tony, without ssh, user@ or a colon.');
+        console.log('Enter a host alias such as archive, without ssh, user@ or a colon.');
       } while (true);
     } finally { rl.close(); }
   }

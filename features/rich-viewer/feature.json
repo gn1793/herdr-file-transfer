@@ -1,0 +1,24 @@
+{
+  "id": "rich-viewer",
+  "name": "Rich Viewer",
+  "key": "prefix+m",
+  "platforms": [
+    "darwin",
+    "linux"
+  ],
+  "runtime": "herdr-rich-viewer",
+  "files": [
+    "viewer.py",
+    "source.py",
+    "markdown_view.py",
+    "demo.py",
+    "graphics.py",
+    "engine.js",
+    "node-worker.cjs",
+    "rich-viewer"
+  ],
+  "mac": [
+    "hrv-render",
+    "hrv-image"
+  ]
+}
