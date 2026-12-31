@@ -33,9 +33,9 @@ Transfer options:
   --json                       Machine-readable output (except interactive UI)
 
 Examples:
-  hft tui . lab:
-  hft plan ./results lab:/data
-  hft cp lab:/data/run-01 h200:/work --route direct --yes`;
+  hft tui . archive:
+  hft plan ./results archive:/data
+  hft cp archive:/data/run-01 staging:/work --route direct --yes`;
 
 const clean = s => String(s).replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '?');
 const boolean = { type:'boolean' }, string = { type:'string' };

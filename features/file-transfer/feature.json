@@ -1,0 +1,39 @@
+{
+  "id": "file-transfer",
+  "name": "File Transfer",
+  "key": "prefix+f",
+  "platforms": [
+    "darwin",
+    "linux"
+  ],
+  "runtime": "herdr-file-transfer-cli",
+  "files": [
+    "LICENSE",
+    "mods/file-transfer/daemon/driver.pl",
+    "mods/file-transfer/daemon/framing.mjs",
+    "mods/file-transfer/daemon/identity.pl",
+    "mods/file-transfer/daemon/instance.mjs",
+    "mods/file-transfer/daemon/legacy-peer.pl",
+    "mods/file-transfer/daemon/local-check.mjs",
+    "mods/file-transfer/daemon/manifest.pl",
+    "mods/file-transfer/daemon/native-agent.sh",
+    "mods/file-transfer/daemon/native-channel.mjs",
+    "mods/file-transfer/daemon/native-io.mjs",
+    "mods/file-transfer/daemon/queue.mjs",
+    "mods/file-transfer/daemon/route.mjs",
+    "mods/file-transfer/daemon/rpc.mjs",
+    "mods/file-transfer/daemon/rsync.mjs",
+    "mods/file-transfer/daemon/runner.pl",
+    "mods/file-transfer/daemon/ssh.mjs",
+    "mods/file-transfer/daemon/transports.mjs",
+    "mods/file-transfer/daemon-client.js",
+    "mods/file-transfer/helpers.js",
+    "mods/file-transfer/package.json",
+    "mods/file-transfer/transfer-daemon.mjs",
+    "cli/hft.mjs",
+    "cli/mouse-input.mjs",
+    "cli/queue-view.mjs",
+    "cli/tui.mjs"
+  ],
+  "shortcut": "cli/ssh-picker.mjs"
+}
