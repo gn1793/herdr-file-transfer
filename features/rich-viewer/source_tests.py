@@ -239,6 +239,239 @@ class Sources(unittest.TestCase):
         del item['delivery']
         self.assertEqual(list(s.decode(row, 'codex')), [])
 
+    def make_event_log(self):
+        marker = dict(
+            type='UserMessage',
+            content=[
+                dict(type='text', text='실험 비교'),
+                dict(type='local_image', path='assets/그림.png'),
+                dict(type='image', url='data:image/png;base64,AQ=='),
+                dict(type='text', text='<image>\n</image>'),
+            ],
+        )
+
+        def event(typ, **fields):
+            return dict(type='event_msg', payload=dict(type=typ, **fields))
+
+        hidden = message('중간 보고')
+        hidden['payload']['phase'] = 'commentary'
+        result = message('최종 결과')
+        result['payload']['phase'] = 'final_answer'
+        self.path.write_bytes(
+            b''.join(
+                line(item)
+                for item in [
+                    dict(type='session_meta', payload=dict(id=SID, cli_version='0.180.0')),
+                    event('task_started', turn_id='a'),
+                    message('실험 비교', 'user'),
+                    event('item_completed', item=marker),
+                    hidden,
+                    event(
+                        'item_completed',
+                        item=dict(
+                            type='AgentMessage',
+                            delivery='async',
+                            content=[dict(type='Text', text='알림')],
+                        ),
+                    ),
+                    dict(
+                        type='response_item',
+                        payload=dict(type='function_call', name='check', arguments='{}'),
+                    ),
+                    dict(
+                        type='response_item',
+                        payload=dict(
+                            type='function_call_output',
+                            output=[dict(type='input_image', image_url='data:image/png;base64,AA==')],
+                        ),
+                    ),
+                    dict(type='response_item', payload=dict(type='image_generation_call', result='AAAA')),
+                    message('::browser-complete{title="작업 완료"}'),
+                    result,
+                    event('task_complete', turn_id='a', last_agent_message='최종 결과'),
+                ]
+            )
+        )
+        return [
+            ('user', '실험 비교'),
+            ('image', 'assets/그림.png'),
+            ('image', 'data:image/png;base64,AQ=='),
+            ('assistant', '최종 결과'),
+        ]
+
+    def test_combined_clipboard_markers(self):
+        parts = [dict(type='local_image', path='a.png'), dict(type='local_image', path='b.png'),
+                 dict(type='text', text='[Image #1][Image #2] 비교해 줘')]
+        self.assertEqual(list(s.conversation_parts('user', parts)),
+                         [('image', 'a.png'), ('image', 'b.png'), ('user', '비교해 줘')])
+        self.assertEqual(list(s.conversation_parts('user', parts[2:])),
+                         [('user', '[Image #1][Image #2] 비교해 줘')])
+
+    def test_final_only_and_all_activity(self):
+        expected = self.make_event_log()
+        src = s.LogSource(self.path)
+        self.addCleanup(src.close)
+        self.assertFalse(src.activity)
+        self.assertEqual(src.poll(), expected)
+        self.assertTrue(src.set_activity(True))
+        self.assertTrue(src.activity)
+        raw = src.poll()
+        self.assertIn(('assistant', '중간 보고'), raw)
+        self.assertIn(('assistant', '알림'), raw)
+        self.assertIn(('image', 'data:image/png;base64,AA=='), raw)
+        self.assertIn(('tool', 'check\n{}'), raw)
+        self.assertTrue(src.set_activity(False))
+        self.assertEqual(src.poll(), expected)
+        self.assertEqual(src.poll(), [])
+
+    def test_partial_turn_and_sparse_append(self):
+        header = line(dict(type='session_meta', payload=dict(id=SID)))
+        question = line(
+            dict(
+                type='event_msg',
+                payload=dict(
+                    type='item_completed',
+                    item=dict(type='UserMessage', content=[dict(type='text', text='질문')]),
+                ),
+            )
+        )
+        done = line(
+            dict(
+                type='event_msg',
+                payload=dict(
+                    type='task_complete', last_agent_message='완료\n::browser-complete{title="종료"}'
+                ),
+            )
+        )
+        self.path.write_bytes(header)
+        src = s.LogSource(self.path)
+        self.addCleanup(src.close)
+        self.assertEqual(src.poll(), [])
+        with self.path.open('ab', buffering=0) as fp:
+            fp.write(question + line(message('질문', 'user')) + line(message('진행')))
+            self.assertEqual(src.poll(), [('user', '질문')])
+            fp.write(line(message('진행' * 250)) * 500 + done[:-3])
+            self.assertEqual(src.poll(), [])
+            fp.write(done[-3:])
+            self.assertEqual(src.poll(), [('assistant', '완료')])
+            self.assertEqual(src.poll(), [])
+            fp.write(
+                question
+                + line(message('진행'))
+                + line(dict(type='event_msg', payload=dict(type='turn_aborted')))
+            )
+            self.assertEqual(src.poll(), [('user', '질문')])
+
+    def test_final_only_sparse_page_eviction(self):
+        self.path.write_bytes(
+            line(dict(type='session_meta', payload=dict(id=SID, cli_version='0.180.0')))
+        )
+        hidden = line(message('x' * 65000)) * 6
+        expected = []
+        with self.path.open('ab') as fp:
+            for n in range(6):
+                fp.write(
+                    line(
+                        dict(
+                            type='event_msg',
+                            payload=dict(
+                                type='item_completed',
+                                item=dict(
+                                    type='UserMessage', content=[dict(type='text', text='Q%d' % n)]
+                                ),
+                            ),
+                        )
+                    )
+                )
+                fp.write(hidden)
+                fp.write(
+                    line(
+                        dict(
+                            type='event_msg',
+                            payload=dict(type='task_complete', last_agent_message='A%d' % n),
+                        )
+                    )
+                )
+                expected.extend([('user', 'Q%d' % n), ('assistant', 'A%d' % n)])
+        src = s.LogSource(self.path)
+        self.addCleanup(src.close)
+        cache = src.cache()
+        with patch.object(s.json, 'loads', wraps=json.loads) as loads:
+            cache.update(enumerate(src.poll()))
+            self.assertGreater(src.lo, 0)
+            start = 0
+            while True:
+                batch = src.older()
+                if not batch:
+                    break
+                start -= len(batch)
+                cache.update(enumerate(batch, start))
+            self.assertLessEqual(loads.call_count, len(expected) + 1)
+        self.assertLessEqual(len(cache.hot), 3)
+        self.assertEqual(list(cache.values()), expected)
+        self.assertEqual(cache[start], expected[0])
+
+    def test_legacy_and_mixed(self):
+        progress = message('진행')
+        progress['payload']['phase'] = 'commentary'
+        final = message('end')
+        final['payload']['phase'] = 'final_answer'
+        raw = [message('question', 'user'), progress, final]
+        classic = dict(type='event_msg', payload=dict(type='user_message', message='question'))
+        done = dict(type='event_msg', payload=dict(type='task_complete', last_agent_message='end'))
+        for items in (raw, raw + [done], raw + [classic, done]):
+            self.path.write_bytes(b''.join(line(x) for x in items))
+            src = s.LogSource(self.path)
+            self.addCleanup(src.close)
+            self.assertEqual(src.poll(), [('user', 'question'), ('assistant', 'end')])
+            src.close()
+
+    def test_claude_final_and_tool_inputs(self):
+        self.path.write_bytes(
+            b''.join(
+                line(item)
+                for item in [
+                    dict(
+                        message=dict(
+                            role='user',
+                            content=[
+                                dict(type='text', text='문제'),
+                                dict(
+                                    type='image',
+                                    source=dict(type='base64', media_type='image/png', data='AQ=='),
+                                ),
+                            ],
+                        )
+                    ),
+                    dict(message=dict(role='assistant', stop_reason='tool_use', content='작업 중')),
+                    dict(message=dict(role='user', content=[dict(type='tool_result', content='결과')])),
+                    dict(message=dict(role='assistant', stop_reason='end_turn', content='완료')),
+                ]
+            )
+        )
+        src = s.LogSource(self.path, kind='claude')
+        self.addCleanup(src.close)
+        self.assertEqual(
+            src.poll(), [('user', '문제'), ('image', 'data:image/png;base64,AQ=='), ('assistant', '완료')]
+        )
+
+    def test_remote_activity_toggle(self):
+        expected = self.make_event_log()
+        orig = s.subprocess.Popen
+
+        def runner(cmd, **kwargs):
+            return orig([sys.executable] + cmd[5:], **kwargs)
+
+        with patch.object(s.subprocess, 'Popen', runner):
+            src = s.Remote('docker', 'c', {'agent': 'codex', 'id': SID}, 'c')
+            self.addCleanup(src.close)
+            self.assertEqual(src.poll(), expected)
+            self.assertTrue(src.set_activity(True))
+            self.assertTrue(src.activity)
+            self.assertIn(('assistant', '알림'), src.poll())
+            self.assertTrue(src.set_activity(False))
+            self.assertEqual(src.poll(), expected)
+
     def test_mismatch_rejected(self):
         self.path.write_bytes(line(dict(type='session_meta', payload=dict(id=OTHER))))
         with self.assertRaises(ValueError):
@@ -294,6 +527,10 @@ class Sources(unittest.TestCase):
         self.addCleanup(src.close)
         latest = src.poll()
         rows = src.older() + latest
+        self.assertEqual(rows, [('assistant', 'first'), ('assistant', 'last')])
+        self.assertTrue(src.set_activity(True))
+        latest = src.poll()
+        rows = src.older() + latest
         self.assertEqual([r[0] for r in rows], ['assistant', 'tool', 'assistant'])
 
     def test_no_escape_or_developer_messages(self):
@@ -327,6 +564,8 @@ class Sources(unittest.TestCase):
         )
         src = s.resolve('local', 'claude', SID, 'title')
         self.addCleanup(src.close)
+        self.assertEqual(src.poll(), [('user', '한글')])
+        self.assertTrue(src.set_activity(True))
         self.assertEqual(
             src.poll(),
             [
@@ -358,6 +597,19 @@ class Sources(unittest.TestCase):
         self.assertEqual(
             src.poll(), [('user', '가'), ('assistant', 'a'), ('user', '나'), ('assistant', 'b')]
         )
+
+        db = sqlite3.connect(path)
+        db.execute(
+            'UPDATE conversations_fts SET user_body=?,user_step_byte_offsets=?,'
+            'agent_body=?,agent_step_byte_offsets=?',
+            ('Q', '[[1,0]]', 'runanswer', '[[2,0],[3,3]]'),
+        )
+        db.commit()
+        db.close()
+        self.assertTrue(src.set_activity(True))
+        self.assertEqual(src.poll(), [('user', 'Q'), ('assistant', 'run'), ('assistant', 'answer')])
+        self.assertTrue(src.set_activity(False))
+        self.assertEqual(src.poll(), [('user', 'Q'), ('assistant', 'answer')])
 
     def test_transport_parsing(self):
         self.assertIsNone(s.argv_identity(['claude', '--resume', SID, '--fork-session']))

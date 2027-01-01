@@ -25,3 +25,6 @@ __pycache__/
 results/
 features/rich-viewer/hrv-image
 features/rich-viewer/hrv-render
+features/rich-viewer/hrv-rust
+features/rich-viewer/rust/target/
+.serena/

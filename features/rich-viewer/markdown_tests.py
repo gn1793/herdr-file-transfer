@@ -67,6 +67,48 @@ class MarkdownTests(unittest.TestCase):
                           ('image', 'data:image/png;base64,AAAA')])
         self.assertEqual(layout('image', 'a.png', 1), [('image', 'a.png')])
 
+    def test_files(self):
+        source = ('[보고서](<./결과 (2).PDF>) [표](sandbox:/mnt/data/table.csv)\n'
+                  '[원본](file:///work/raw%20data.tsv "자료")\n'
+                  '`src/app.py:12`와 graph.png를 비교해 줘.\n'
+                  '[코드](src/app.py#L2)')
+        for role in ('user', 'assistant'):
+            rows = layout(role, source, 9)
+            self.assertEqual([value for kind, value in rows if kind == 'file'], [
+                ('결과 (2).PDF', './결과 (2).PDF'), ('table.csv', 'sandbox:/mnt/data/table.csv'),
+                ('raw data.tsv', 'file:///work/raw%20data.tsv'), ('app.py', 'src/app.py'),
+                ('graph.png', 'graph.png')])
+            self.assertEqual(''.join(plain(line).strip() for kind, line in rows if kind == 'line')
+                             .replace(' ', ''), 'src/app.py:12와graph.png를비교해줘.')
+
+    def test_standalone_attachments(self):
+        self.assertEqual(layout('user', '/work/fig.svg\n`./two words.csv`\n[log](run.log)', 15),
+                         [('file', ('fig.svg', '/work/fig.svg')),
+                          ('file', ('two words.csv', './two words.csv')),
+                          ('file', ('run.log', 'run.log'))])
+        self.assertEqual(layout('assistant', '[Graph](figure.png)\n![A](./figure.png)', 10),
+                         [('image', './figure.png')])
+        self.assertEqual(layout('assistant', '![A](/tmp/two%20words.png)\n'
+                                             '[Download](<file:///tmp/two words.png>)', 10),
+                         [('image', '/tmp/two%20words.png')])
+        self.assertEqual(layout('user', '"데이터 파일.csv"\n'
+                                        '<image name="img" path="./pic.jpg"></image>', 10),
+                         [('file', ('데이터 파일.csv', '데이터 파일.csv')), ('image', './pic.jpg')])
+        self.assertEqual(layout('user', '<file name="Document" path="/work/a.pdf">', 20),
+                         [('file', ('a.pdf', '/work/a.pdf'))])
+        self.assertEqual(visible('열어 줘 <file name="Doc" path="a.pdf"></file>'), ['열어 줘'])
+        source = '| File | Size |\n|---|---|\n| [click](data.json) | 10 |'
+        self.assertEqual(layout('assistant', source, 60)[-1], ('file', ('data.json', 'data.json')))
+
+    def test_exclude_non_attachments(self):
+        source = ('https://example.org/a.txt [private.csv](https://host/private.csv)\n'
+                  'ftp://host/remote.png //host/b.pdf [host](file://host/c.pdf)\n'
+                  '```sh\ncat data.tsv\n```\n`cat ./secret.png` `cat log.txt`\n'
+                  '$figure.pdf$ *.txt .csv [oops](file:///work/a%1b%5D52%3B.csv)')
+        self.assertFalse([v for kind, v in layout('assistant', source, 60) if kind == 'file'])
+        for role in ('tool', 'preview'):
+            self.assertFalse([v for kind, v in layout(role, 'tool.png', 60) if kind == 'file'])
+
     def test_code(self):
         source = 'def f():\n    return "값" + 21  # comment'
         block = '```python\n' + source + '\n```'

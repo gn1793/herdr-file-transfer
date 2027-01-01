@@ -127,7 +127,102 @@ def decode(item, kind):
             yield from blocks(msg['role'], msg.get('content'))
 
 
+# Codex writes questions and answers more than once. Select a single stream
+# before paging; a response can be many megabytes away from its completion.
+_UI_LINE = re.compile(
+    r'(?m)^[ \t]*(?:::browser-complete\{[^\n]*\}|</?image>|'
+    r'\[Image #?\d+\]|<\|image(?:_\d+)?\|>)[ \t]*(?:\n|$)'
+)
+
+
+def visible_text(value):
+    if not isinstance(value, str):
+        return ''
+    return _UI_LINE.sub('', clean(value)).strip('\n')
+
+
+def conversation_parts(role, content):
+    """Keep attachments of visible messages, never tool screenshots or tool outputs."""
+    if isinstance(content, str):
+        content = [{'type': 'text', 'text': content}]
+    if not isinstance(content, list):
+        return
+    attached = role == 'user' and any(
+        isinstance(p, dict) and p.get('type') in ('local_image', 'image', 'input_image')
+        for p in content
+    )
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get('type')
+        if kind in ('text', 'Text', 'input_text', 'output_text'):
+            value = visible_text(part.get('text'))
+            if attached:
+                value = re.sub(r'^(?:\[Image #\d+\]\s*)+', '', value)
+            if role == 'user' and value.lstrip().startswith((
+                '<command-name>', '<local-command-', '<system-reminder>',
+                '<user_instructions>', '<skill>', '<collaboration_mode>',
+            )):
+                continue
+            if value.strip():
+                yield from blocks(role, value)
+        elif kind == 'local_image' and role == 'user':
+            path = part.get('path')
+            if isinstance(path, str) and path and clean(path) == path and '\n' not in path:
+                # The renderer validates scope relative to the pinned source.
+                yield 'image', path
+        elif kind in ('image', 'input_image', 'output_image'):
+            yield from blocks(role, [part])
+
+
+def final_rows(item, kind, protocol):
+    """Decode only public questions and finished replies. No cross-page mutable turn state."""
+    if not isinstance(item, dict):
+        return
+    if kind == 'claude':
+        if item.get('isSidechain') or item.get('isMeta') or item.get('isApiErrorMessage'):
+            return
+        msg = item.get('message') or {}
+        role, content = msg.get('role'), msg.get('content')
+        if role not in ('user', 'assistant'):
+            return
+        if role == 'assistant' and msg.get('stop_reason') not in (None, 'end_turn', 'stop_sequence'):
+            return
+        if isinstance(content, list) and any(
+            isinstance(p, dict) and p.get('type') in ('tool_use', 'server_tool_use', 'tool_result')
+            for p in content
+        ):
+            return
+        yield from conversation_parts(role, content)
+        return
+    payload = item.get('payload') or {}
+    typ = payload.get('type')
+    if item.get('type') == 'event_msg':
+        msg = payload.get('item') or {}
+        if typ == 'item_completed' and msg.get('type') == 'UserMessage':
+            yield from conversation_parts('user', msg.get('content'))
+        elif typ == 'user_message' and protocol == 'classic':
+            yield from conversation_parts('user', payload.get('message'))
+            for path in payload.get('local_images') or []:
+                yield from conversation_parts('user', [{'type': 'local_image', 'path': path}])
+            for uri in payload.get('images') or []:
+                yield from conversation_parts('user', [{'type': 'image', 'url': uri}])
+        elif typ == 'task_complete' and payload.get('delivery') != 'async':
+            yield from conversation_parts('assistant', payload.get('last_agent_message'))
+        return
+    if item.get('type') != 'response_item' or typ != 'message' or payload.get('delivery') == 'async':
+        return
+    role = payload.get('role')
+    if role == 'user' and protocol in ('legacy', 'mixed'):
+        yield from conversation_parts(role, payload.get('content'))
+    elif (role == 'assistant' and protocol == 'legacy'
+          and payload.get('phase') in (None, 'final_answer')
+          and payload.get('status') in (None, 'completed')):
+        yield from conversation_parts(role, payload.get('content'))
+
+
 class Base:
+    activity = False
     cwd = None
     remote = False
     replace = False
@@ -136,6 +231,10 @@ class Base:
         self.machine, self.agent, self.title = (
             clean(s).split('\n')[0][:150] for s in (machine, agent, title)
         )
+
+    def set_activity(self, enabled):
+        # Screen-only sources cannot distinguish completed replies.
+        return False
 
     def older(self):
         return []
@@ -220,6 +319,7 @@ class LogSource(Base):
         try:
             if sid:
                 self._verify(sid)
+            self.protocol = None
             self.reload_tail()
         except Exception:
             self.close()
@@ -227,6 +327,31 @@ class LogSource(Base):
 
     def cache(self):
         return PageMap(self)
+
+    def set_activity(self, enabled):
+        self.activity = bool(enabled)
+        return self.reload_tail()
+
+    def _detect_protocol(self, end):
+        # Bounded samples only. Detect old response-only and paired event formats,
+        # including sessions that are opened while a reply is still pending.
+        self.fp.seek(0)
+        sample = self.fp.read(min(256 * 1024, end))
+        if end > len(sample):
+            self.fp.seek(max(len(sample), end - 128 * 1024))
+            sample += self.fp.read(128 * 1024)
+        if re.search(rb'"type"\s*:\s*"UserMessage"', sample):
+            return 'events'
+        if re.search(rb'"type"\s*:\s*"user_message"', sample):
+            return 'classic'
+        if re.search(rb'"cli_version"\s*:\s*"0\.(?:1[89]\d|[2-9]\d\d)\.', sample):
+            return 'events'
+        if b'"task_complete"' in sample or b'"task_started"' in sample:
+            return 'mixed'
+        if b'"response_item"' in sample:
+            return 'legacy'
+        # A log may have only the header when the popup first opens.
+        return None
 
     def reload_tail(self):
         self.hi = self.lo = self.page_ref = None
@@ -251,10 +376,12 @@ class LogSource(Base):
             if self.kind == 'codex':
                 meta = row.get('payload') or {}
                 if row.get('type') == 'session_meta' and sid in (meta.get('id'), meta.get('session_id')):
+                    self.cwd = meta.get('cwd')
                     return
                 break
             if row.get('sessionId'):
                 if row['sessionId'] == sid:
+                    self.cwd = row.get('cwd')
                     return
                 break
         raise ValueError('기록 내부의 세션 ID를 확인할 수 없습니다.')
@@ -275,7 +402,7 @@ class LogSource(Base):
                         min(65536, end - self.fp.tell())
                     ).endswith(b'\n'):
                         pass
-                if len(buf) > MAX_LINE:
+                if self.activity and len(buf) > MAX_LINE:
                     out.append(('tool', '4 MiB를 넘는 단일 레코드 생략'))
             elif not buf.endswith(b'\n'):
                 # A writer may still be appending this line. Revisit on next tick.
@@ -283,15 +410,25 @@ class LogSource(Base):
                 break
             else:
                 try:
-                    out.extend(decode(json.loads(buf), self.kind))
+                    if self.activity:
+                        out.extend(decode(json.loads(buf), self.kind))
+                    elif (self.kind != 'codex' or self.protocol == 'legacy'
+                          or b'"task_complete"' in buf or b'"UserMessage"' in buf
+                          or (self.protocol == 'classic' and b'"user_message"' in buf)
+                          or (self.protocol == 'mixed' and b'"message"' in buf)):
+                        out.extend(final_rows(json.loads(buf), self.kind, self.protocol))
                 except (ValueError, TypeError, AttributeError, RecursionError):
-                    continue
-            if forward and self.fp.tell() - start >= PAGE:
+                    pass
+            # Skip empty tool-only spans without introducing one poll of lag
+            # per page. Still yield periodically during a large append.
+            if forward and self.fp.tell() - start >= (PAGE if out else 8 << 20):
                 break
         return out
 
     def poll(self):
         end = os.fstat(self.fp.fileno()).st_size
+        if end and end != self.hi and self.kind == 'codex' and (self.protocol is None or self.hi == 0):
+            self.protocol = self._detect_protocol(end)
         if self.hi is None:
             # Begin at the last complete line, even if an append is in flight.
             start = max(0, end - PAGE)
@@ -325,14 +462,24 @@ class LogSource(Base):
             start = max(0, end - PAGE)
             # Search backwards for an intact record boundary. Also handles a
             # large single record spanning a page, without retaining the file.
+            empty = False
             while start:
                 self.fp.seek(start - 1)
-                p = self.fp.read(min(PAGE, end - start)).find(b'\n')
+                chunk = self.fp.read(min(PAGE, end - start))
+                p = chunk.find(b'\n')
                 if p >= 0:
+                    # The boundary probe already contains this whole page,
+                    # except for its trailing newline. Skip tool-only spans
+                    # without reading them twice or constructing JSON objects.
+                    if (self.protocol == 'events' and not self.activity
+                            and len(chunk) == end - start):
+                        empty = b'"task_complete"' not in chunk and b'"UserMessage"' not in chunk
                     start += p
                     break
                 start = max(0, start - PAGE)
             self.lo = start
+            if empty:
+                continue
             out = self._read(start, end)
             if out:
                 self.page_ref = (start, end, None)
@@ -451,7 +598,26 @@ class AgySource(Base):
         for idx, u, a, question, answer in reversed(rows):
             parts = indexed_steps(question, u, idx, 'user') + indexed_steps(answer, a, idx, 'assistant')
             out.extend((role, value) for _, role, value in sorted(parts, key=lambda v: v[0]) if value)
-        return out
+        if self.activity:
+            return out
+        # Older Antigravity search indexes only distinguish authors. Keep the
+        # last indexed agent step between two questions as the best available answer.
+        visible = []
+        for role, text in out:
+            text = visible_text(text)
+            if not text.strip():
+                continue
+            if role == 'assistant' and visible and visible[-1][0] == 'assistant':
+                visible[-1] = (role, text)
+            else:
+                visible.append((role, text))
+        return visible
+
+    def set_activity(self, enabled):
+        self.activity = bool(enabled)
+        self.initial = self._latest()
+        self.stamp = self._stamp()
+        return True
 
     def _stamp(self):
         try:
@@ -818,6 +984,52 @@ def profiles():
     ]
 
 
+def _remote_attachment(src, ref):
+    """Return a bounded file only from this session's remote working tree."""
+    import base64
+    import stat
+    from urllib.parse import unquote
+
+    if not isinstance(src.cwd, str) or not os.path.isabs(src.cwd) or not isinstance(ref, str):
+        return []
+    if len(ref) > 4096 or ref.startswith(('file://', 'sandbox://')) and not ref.startswith('file:///'):
+        return []
+    if ref.startswith('file:///'):
+        ref = ref[7:]
+    elif ref.startswith(('sandbox:/', 'file:/')):
+        ref = ref.split(':', 1)[1]
+    ref = unquote(ref)
+    if clean(ref) != ref or any(c in ref for c in ':\n\t') or ref.startswith('//'):
+        return []
+    try:
+        root = Path(src.cwd).resolve(strict=True)
+        if root == Path('/') or not root.is_dir():
+            return []
+        path = (root / ref).resolve(strict=True)
+        if any(part.startswith('.') for part in path.relative_to(root).parts):
+            return []
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        directory = os.open('/', flags | os.O_DIRECTORY)
+        try:
+            for part in path.parts[1:-1]:
+                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, 'rb') as fp:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 6 << 20:
+                return []
+            data = fp.read((6 << 20) + 1)
+        if len(data) <= 6 << 20:
+            return [path.name, base64.b64encode(data).decode('ascii')]
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return []
+
+
 class Remote(Base):
     """A single pipe for this popup. EOF ends the worker. No files or daemon."""
 
@@ -891,6 +1103,22 @@ class Remote(Base):
         except (OSError, ValueError):
             return False
 
+    def set_activity(self, enabled):
+        if self._rpc(['activity', bool(enabled)]) == [True]:
+            self.activity = bool(enabled)
+            return True
+        return False
+
+    def read_attachment(self, ref):
+        import base64
+        data = self._rpc(['attachment', ref], timeout=7)
+        if len(data) != 2 or not all(isinstance(n, str) for n in data):
+            raise ValueError('원격 작업 폴더의 6 MiB 이하 파일만 열 수 있습니다')
+        name, payload = data
+        if Path(name).name != name or len(name) > 512 or clean(name) != name or '\n' in name:
+            raise ValueError('원격 파일명 확인 실패')
+        return name, base64.b64decode(payload, validate=True)
+
     @staticmethod
     def _safe(rows):
         return [
@@ -940,7 +1168,13 @@ def serve():
         print(json.dumps([src.agent, src.title, src.replace, paged]), flush=True)
         for line in sys.stdin.buffer:
             method = json.loads(line)
-            if paged and method == 'reload_tail':
+            if isinstance(method, list) and len(method) == 2 and method[0] == 'activity':
+                rows = [src.set_activity(method[1])]
+                if rows[0]:
+                    refs.clear()
+            elif isinstance(method, list) and len(method) == 2 and method[0] == 'attachment':
+                rows = _remote_attachment(src, method[1])
+            elif paged and method == 'reload_tail':
                 refs.clear()
                 rows = [src.reload_tail()]
             elif paged and isinstance(method, list) and len(method) == 2 and method[0] == 'page':
@@ -1031,7 +1265,7 @@ def local(pane_id, session=None, allow_remote=True):
             raise ValueError('대화 조회 도중 선택한 패널의 세션이 변경되었습니다.')
         if not ref and fg_id(proc) != fg_id(herdr(pane_id, 'process_info', session)):
             raise ValueError('대화 조회 도중 프로세스가 변경되었습니다.')
-        src.cwd = cwd
+        src.cwd = cwd or src.cwd
         return src
     except BaseException:
         src.close()

@@ -1,0 +1,22 @@
+{
+  "normal": [
+    [
+      "user",
+      "세 모델의 결과를 비교하고 가장 정확한 모델을 알려 줘."
+    ],
+    [
+      "assistant",
+      "## 평가 결과\n**Model B**가 평균 오차 **0.018**로 가장 정확했습니다.\n\n| 모델 | 평가 건수 | 평균 오차 | 시간 (ms) |\n|:--|--:|--:|--:|\n| Model A | 400 | 0.062 | 12.4 |\n| Model B | 400 | 0.018 | 18.2 |\n| Model C | 400 | 0.041 | 9.8 |\n\n### 재현 코드\n~~~python\ndef best_model(scores):\n    return min(scores, key=lambda key: scores[key])\n~~~\n\n응답 시간을 우선하면 **Model C**도 좋은 선택입니다."
+    ]
+  ],
+  "math": [
+    [
+      "user",
+      "분수, 행렬, 적분과 한글 수식의 출력을 비교해 줘."
+    ],
+    [
+      "assistant",
+      "## 수식 미리보기\n$$x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}$$\n$$A=\\begin{pmatrix}1 & x_1 & x_1^2 \\\\ 1 & x_2 & x_2^2 \\\\ 1 & x_3 & x_3^2\\end{pmatrix}$$\n$$\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}$$\n$$\\text{평균 오차}=\\frac{1}{n}\\sum_{i=1}^{n}\\left|y_i-\\hat{y}_i\\right|$$\n$$\\hat\\theta=\\underset{\\theta\\in\\mathbb{R}^d}{\\arg\\min}\\left\\{\\frac1n\\sum_{i=1}^n\\left(y_i-\\theta^\\top x_i\\right)^2+\\lambda\\sum_{j=1}^d|\\theta_j|\\right\\}$$\n$$\\begin{aligned}p(y\\mid x)&=\\frac{p(x\\mid y)p(y)}{p(x)}\\\\[3pt] p(x)&=\\sum_i p(x\\mid y_i)p(y_i)\\end{aligned}$$\n**L** 원문 보기   ·   **C** 선택한 수식 복사"
+    ]
+  ]
+}

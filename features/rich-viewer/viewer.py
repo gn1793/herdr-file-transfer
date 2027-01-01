@@ -21,6 +21,7 @@ from collections import OrderedDict
 from markdown_view import cells, layout, plain, RESET, HEADING, MUTED, EMPH, SKY, BODY
 from graphics import Renderer, delete, place, reposition, unplace
 from source import open_source, clean
+from sidebar import Sidebar, open_attachment, attachment_label
 
 BORDER = '\033[38;2;100;194;171m'
 IN = '\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h'
@@ -58,7 +59,9 @@ def clip(s, w):
 
 
 def size():
-    h, w, px, py = struct.unpack('HHHH', __import__('fcntl').ioctl(1, termios.TIOCGWINSZ, b'\0' * 8))
+    h, w, px, py = struct.unpack(
+        'HHHH', __import__('fcntl').ioctl(1, termios.TIOCGWINSZ, b'\0' * 8)
+    )
     cw, ch = round(px / max(w, 1)), round(py / max(h, 1))
     if not (6 <= cw <= 72 and 10 <= ch <= 120 and 1.2 < ch / cw < 3.2):
         cw, ch = 17, 34
@@ -108,6 +111,10 @@ class View:
         self.focus = None
         self.status = ''
         self.error = ''
+        self.sidebar = None
+        self.split = 55
+        self.anchor = None
+        self.targets = {}
         self.sizes = None
         self.prev = {}
         self.active = {}
@@ -125,8 +132,17 @@ class View:
         if s != self.sizes:
             self.sizes = s
             self.w, self.h, self.cw, self.ch = s
-            self.width = max(4, min(112, self.w - 6))
-            self.left = max(2, (self.w - self.width) // 2 + 1)
+            # Preserve a usable transcript column, or overlay the preview on tiny screens.
+            self.divider = self.w
+            if self.sidebar:
+                self.divider = (
+                    max(32, min(self.w - 30, self.w * self.split // 100)) if self.w >= 64 else 1
+                )
+            self.width = max(4, min(112, self.divider - 6))
+            self.left = max(2, (self.divider - self.width) // 2 + 1)
+            self.side_prev = {}
+            if self.sidebar and self.divider == 1:
+                self.sidebar.focused = True
             self.height = max(1, self.h - 5)
             self.prev = {}
             self.images.clear()
@@ -153,6 +169,7 @@ class View:
                 self.messages.clear()
                 self.start = self.end = 0
                 self.seeking = False
+                self.anchor = None
                 self.fallback_title = ''
                 self.images.clear()
                 self.top = None
@@ -177,7 +194,9 @@ class View:
             self.done = True
             return False
         if not self.src.title:
-            self.fallback_title = next((t[:150] for r, t in page if r == 'user'), self.fallback_title)
+            self.fallback_title = next(
+                (t[:150] for r, t in page if r == 'user'), self.fallback_title
+            )
         self.start -= len(page)
         self.messages.update(enumerate(page, self.start))
         return True
@@ -222,18 +241,45 @@ class View:
         kind, val = self.blocks(key[0])[key[1]]
         if kind == 'line':
             return [val], None
+        if kind == 'file':
+            name, ref = val
+            suffix = name.rsplit('.', 1)[-1].upper() if '.' in name else 'FILE'
+            if len(suffix) > 7 or not suffix.isalnum():
+                suffix = 'FILE'
+            title = clip(f'{suffix}  {name}  ›', self.width)
+            if self.messages[key[0]][0] == 'user':
+                title = ' ' * (self.width - cells(title)) + title
+            return [SKY + title + RESET], None
         if self.raw and kind == 'math':
             return self.literal(val), None
         cachekey = kind, val, self.zoom
         if cachekey not in self.images:
             try:
-                args = (val, self.width, self.height, self.cw, self.ch, self.zoom)
+                # Leave room for the question and a click target even for tall screenshots.
+                height = self.height if kind == 'math' else max(1, min(16, self.height // 2))
+                args = (val, self.width, height, self.cw, self.ch, self.zoom)
                 if kind == 'math':
                     item = self.renderer.formula(*args)
                 else:
-                    item = self.renderer.image(*args, self.src.cwd)
+                    if val.startswith('data:image/'):
+                        item = self.renderer.image(*args, None)
+                    elif self.src.remote:
+                        # A remote path never refers to a local file. Fetch only on request.
+                        item = attachment_label(val) + '  ›'
+                    else:
+                        image = open_attachment(self.src, val, self.renderer)
+                        try:
+                            if image.kind != 'image':
+                                raise ValueError('이미지 형식 확인')
+                            item = image.render(*args[1:5], zoom=self.zoom)
+                        finally:
+                            image.close()
             except Exception as e:
-                item = 'TeX' if kind == 'math' else '이미지 · ' + clip(str(e), self.width - 10)
+                item = (
+                    'TeX'
+                    if kind == 'math'
+                    else clip(attachment_label(val) + ' · ' + str(e), self.width)
+                )
             self.images[cachekey] = item
             while len(self.images) > 1 and (
                 len(self.images) > 22
@@ -243,7 +289,9 @@ class View:
         result = self.images[cachekey]
         self.images.move_to_end(cachekey)
         if isinstance(result, str):
-            return (self.literal(val) if kind == 'math' else [MUTED + clip(result, self.width)]), None
+            return (
+                self.literal(val) if kind == 'math' else [MUTED + clip(result, self.width)]
+            ), None
         return [''] * result[1], result
 
     def literal(self, text):
@@ -261,7 +309,9 @@ class View:
         if not self.messages:
             return []
         key = (
-            (self.end - 1, len(self.blocks(self.end - 1)) - 1) if back else self.top or (self.start, 0)
+            (self.end - 1, len(self.blocks(self.end - 1)) - 1)
+            if back
+            else self.top or (self.start, 0)
         )
         result = []
         free = self.height
@@ -299,7 +349,11 @@ class View:
         if not self.query or not self.messages:
             return
         needle = self.query.casefold()
-        i = (self.end if direction < 0 else self.start - 1) if first or self.hit is None else self.hit
+        i = (
+            (self.end if direction < 0 else self.start - 1)
+            if first or self.hit is None
+            else self.hit
+        )
         while True:
             i += direction
             if i < self.start and not self.older() or i >= self.end:
@@ -313,7 +367,13 @@ class View:
                     self.tools = True
                     self.reflow()
                 j = next(
-                    (j for j, (_, v) in enumerate(self.blocks(i)) if needle in plain(v).casefold()), 0
+                    (
+                        j
+                        for j, (kind, v) in enumerate(self.blocks(i))
+                        if kind != 'image'
+                        and needle in plain(v[0] if kind == 'file' else v).casefold()
+                    ),
+                    0,
                 )
                 self.follow = False
                 self.focus = self.top = (i, j)
@@ -324,10 +384,125 @@ class View:
         out = []
         last = None
         for key, lines, _ in self.visible:
-            if self.blocks(key[0])[key[1]][0] == 'math' or (last != key[0] and any(lines)):
+            if self.blocks(key[0])[key[1]][0] in ('math', 'image', 'file') or (
+                last != key[0] and any(lines)
+            ):
                 out.append(key)
             last = key[0]
         return out
+
+    def attachment(self, key):
+        if key is not None:
+            kind, value = self.blocks(key[0])[key[1]]
+            if kind == 'image':
+                return value
+            if kind == 'file':
+                return value[1]
+
+    def show_file(self, key):
+        ref = self.attachment(key)
+        if not ref:
+            return
+        try:
+            file = open_attachment(self.src, ref, self.renderer)
+        except Exception as exc:
+            self.status = '파일을 열 수 없습니다 · ' + clip(str(exc), self.w)
+            return
+        if self.sidebar:
+            self.sidebar.close()
+        else:
+            self.anchor = self.top, self.follow, self.focus
+        self.sidebar = Sidebar(file)
+        self.sizes = None
+        self.resize()
+        # Keep the selected attachment visible after rewrapping a long reply.
+        if not self.follow:
+            self.focus = next(
+                (
+                    (key[0], j)
+                    for j, _ in enumerate(self.blocks(key[0]))
+                    if self.attachment((key[0], j)) == ref
+                ),
+                None,
+            )
+            if self.focus:
+                self.top = self.focus
+                for _ in range(min(5, self.height // 3)):
+                    prev = self.before(self.top, load=False)
+                    if not prev or self.blocks(prev[0])[prev[1]][0] in ('image', 'math'):
+                        break
+                    self.top = prev
+
+    def hide_file(self):
+        self.sidebar.close()
+        self.sidebar = None
+        self.sizes = None
+        self.resize()
+        if self.anchor:
+            self.top, self.follow, self.focus = self.anchor
+            if self.top:
+                i, j = self.top
+                self.top = i, min(j, len(self.blocks(i)) - 1)
+            self.anchor = None
+
+    def toggle_activity(self):
+        if not hasattr(self.src, 'set_activity'):
+            self.tools = not self.tools
+            self.reflow()
+            return
+        try:
+            if not self.src.set_activity(not self.src.activity):
+                if any(self.messages[k[0]][0] == 'tool' for k, _, _ in self.visible):
+                    self.tools = not self.tools
+                    self.reflow()
+                else:
+                    self.status = '이 기록은 작업 내역을 제공하지 않습니다'
+                return
+        except (OSError, ValueError) as exc:
+            self.status = str(exc)
+            return
+        self.anchor = None
+        if self.sidebar:
+            self.hide_file()
+        self.messages.clear()
+        self.images.clear()
+        self.top = self.hit = None
+        self.start = self.end = 0
+        self.follow = True
+        self.done = self.tools = False
+        self.query = self.error = self.fallback_title = ''
+        self.reflow()
+        self.poll()
+        self.status = '전체 기록 · t 도구 펼치기' if self.src.activity else '질문과 최종 답변'
+
+    def mouse(self, action, x, y):
+        side = self.sidebar
+        if side and x >= self.divider:
+            side.focused = True
+            if action != 'click':
+                side.key(action)
+            elif y == 3 and x >= self.w - 4:
+                self.hide_file()
+            elif y == self.h - 2:
+                for start, end, k in side.controls:
+                    if start <= x - self.divider - 2 < end:
+                        side.key(k)
+                        break
+            return
+        if side:
+            side.focused = False
+        if action != 'click':
+            self.anchor = None
+            self.move(-3 if action == 'wheelup' else 3)
+            return
+        if y in self.targets:
+            key, start, end = self.targets[y]
+            self.focus = key
+            if start <= x < end and self.attachment(key):
+                self.show_file(key)
+            elif self.messages[key[0]][0] == 'tool' and key[1] == 0:
+                self.tools = not self.tools
+                self.reflow()
 
     def key(self, k):
         self.dirty = True
@@ -344,8 +519,35 @@ class View:
             elif len(k) == 1 and k.isprintable() and len(self.search) < 256:
                 self.search += k
             return
+        if k.startswith(('click:', 'wheelup:', 'wheeldown:')):
+            action, x, y = k.split(':')
+            self.mouse(action, int(x), int(y))
+            return
+        if self.sidebar:
+            if k == '\033':
+                self.hide_file()
+                return
+            if k == '\t':
+                if self.divider > 1:
+                    self.sidebar.focused = not self.sidebar.focused
+                return
+            if k in ('<', '>'):
+                self.split = min(70, max(35, self.split + (5 if k == '>' else -5)))
+                self.sizes = None
+                self.resize()
+                return
+            if self.sidebar.focused and self.sidebar.key(k):
+                return
+            if self.divider == 1 and k not in ('Q', 'q', '\x03', '?', 'T', 't'):
+                return
+            if k in ('j', 'k', 'pageup', 'pagedown', ' ', 'g', 'G', '/', 'n', 'N', 'l', 'L'):
+                self.anchor = None
+                self.sidebar.focused = False
         if k in ('q', 'Q', '\033', '\x03'):
             return True
+        if k in ('\n', '\r'):
+            self.show_file(self.focus)
+            return
         if k in ('j', 'k', 'pageup', 'pagedown', ' ', 'wheelup', 'wheeldown'):
             d = {'j': 1, 'k': -1, 'wheelup': -3, 'wheeldown': 3}.get(k)
             if not d:
@@ -371,9 +573,11 @@ class View:
             self.search = ''
         elif k in ('n', 'N'):
             self.find(-1 if k == 'n' else 1)
-        elif k in ('t', 'T'):
+        elif k == 't' and getattr(self.src, 'activity', False):
             self.tools = not self.tools
             self.reflow()
+        elif k in ('t', 'T'):
+            self.toggle_activity()
         elif k in ('l', 'L'):
             self.raw = not self.raw
             self.images.clear()
@@ -388,6 +592,8 @@ class View:
             self.status = f'확대 {self.zoom:.0%}'
         elif k in ('[', ']', '\t'):
             choices = self.choices()
+            if k == '\t':
+                choices = [key for key in choices if self.attachment(key)] or choices
             if choices:
                 i = choices.index(self.focus) if self.focus in choices else -1
                 self.focus = choices[(i + (-1 if k == '[' else 1)) % len(choices)]
@@ -408,17 +614,11 @@ class View:
             except Exception:
                 self.status = '클립보드에 접근할 수 없습니다'
         elif k == '?':
-            self.status = 'g/G 처음·끝  n/N 검색 이동  [ ] 선택  Y 메시지 복사  C TeX 복사  L 원문  T 도구  +/- 확대'
-        elif k.startswith('click:'):
-            y = int(k[6:]) - 3
-            for key, lines, _ in self.visible:
-                if 0 <= y < len(lines):
-                    self.focus = key
-                    if self.messages[key[0]][0] == 'tool' and key[1] == 0:
-                        self.tools = not self.tools
-                        self.reflow()
-                    break
-                y -= len(lines)
+            self.status = (
+                'Tab 포커스  < > 폭  ←→ 페이지  hjkl 이동  ± 확대  0 맞춤  Esc 닫기'
+                if self.sidebar
+                else 'g/G 처음·끝  n/N 검색 이동  [ ] 선택  Y 복사  C TeX 복사  L 원문  T 전체 기록  ± 확대'
+            )
 
     def draw(self):
         if self.w < 24 or self.h < 8:
@@ -430,10 +630,14 @@ class View:
                 + END
             )
             self.active = {}
+            self.targets.clear()
             self.dirty = False
             return
         w, h = self.w, self.h
-        self.visible = self.window(self.follow)
+        side = self.sidebar
+        split = self.divider
+        self.visible = self.window(self.follow) if split > 1 else []
+        self.targets.clear()
         if self.focus not in [a[0] for a in self.visible]:
             choices = self.choices()
             self.focus = next(
@@ -442,10 +646,22 @@ class View:
             )
         rows = {}
         retained_rows = set()
+        retained_side = set()
+        side_rows = {}
 
         def row(y, value='', x=3, mark=False):
+            boundary = split if side and 3 <= y <= h - 2 else w
             rows[y] = (
-                BORDER + '│' + RESET + pos(x, y) + value + RESET + pos(w, y) + BORDER + '│' + RESET
+                BORDER
+                + '│'
+                + RESET
+                + pos(x, y)
+                + value
+                + RESET
+                + pos(boundary, y)
+                + BORDER
+                + '│'
+                + RESET
             )
             if mark:
                 rows[y] += pos(2, y) + HEADING + '›' + RESET
@@ -453,7 +669,7 @@ class View:
         rows[1] = BORDER + '╭' + '─' * (w - 2) + '╮' + RESET
         rows[h] = BORDER + '╰' + '─' * (w - 2) + '╯' + RESET
         # At an exact page boundary, probe once before claiming we reached the first record.
-        if self.top == (self.start, 0) and not self.seeking and not self.done:
+        if self.visible and self.top == (self.start, 0) and not self.seeking and not self.done:
             self.older()
         title = self.src.title or self.fallback_title or '대화'
         badge = ''
@@ -466,6 +682,8 @@ class View:
                 badge = '  ↑ 이전' if w >= 42 else ' ↑'
             if w >= 70 and (hasattr(self.src, 'page_ref') or getattr(self.src, 'paged', False)):
                 badge = '  세션 기록 ·' + badge
+        if getattr(self.src, 'activity', False):
+            badge = '  전체 기록' + (badge if w > 64 else '')
         header = clip(' / '.join([self.src.machine, self.src.agent, title]), w - 18 - cells(badge))
         row(2, BODY + header + '  ' + HEADING + 'READ ONLY' + MUTED + badge)
         y = 3
@@ -473,26 +691,37 @@ class View:
         commands = []
         moves = []
         oldkeys = {t[0]: t for t in self.active}
+
+        def graphic(key, img, x, y, retained):
+            nc, nr, data = img
+            token = (key, x, y, nc, nr, self.zoom if key != 'sidebar' else side.zoom, hash(data))
+            old = oldkeys.get(key)
+            if token in self.active and self.prev:
+                new[token] = self.active[token]
+                retained.update(range(y, y + nr))
+            elif self.reuse and old and old[3:] == token[3:]:
+                ident = self.active[old]
+                new[token] = ident
+                moves.append(unplace(ident))
+                commands.extend([pos(x, y), reposition(ident, nc, nr)])
+            else:
+                ident = next(self.ids)
+                new[token] = ident
+                commands.append(pos(x, y))
+                commands.extend(place(ident, nc, nr, data))
+
         for key, lines, img in self.visible:
             if img:
-                nc, nr, data = img
-                x = (w - nc) // 2 + 1
-                token = (key, x, y, nc, nr, self.zoom, hash(data))
-                old = oldkeys.get(key)
-                if token in self.active:
-                    new[token] = self.active[token]
-                    retained_rows.update(range(y, y + nr))
-                elif self.reuse and old and old[3:] == token[3:]:
-                    ident = self.active[old]
-                    new[token] = ident
-                    moves.append(unplace(ident))
-                    commands.extend([pos(x, y), reposition(ident, nc, nr)])
-                else:
-                    ident = next(self.ids)
-                    new[token] = ident
-                    commands.append(pos(x, y))
-                    commands.extend(place(ident, nc, nr, data))
+                x = (split - img[0]) // 2 + 1
+                graphic(key, img, x, y, retained_rows)
             for n, line in enumerate(lines):
+                if img:
+                    start, end = x, x + img[0]
+                else:
+                    label = plain(line)
+                    start = self.left + len(label) - len(label.lstrip(' '))
+                    end = self.left + cells(label.rstrip())
+                self.targets[y] = key, start, end
                 if self.query and self.query.casefold() in plain(line).casefold():
                     line = re.sub(
                         '(' + re.escape(self.query) + ')',
@@ -500,21 +729,69 @@ class View:
                         plain(line),
                         flags=re.I,
                     )
-                row(y, line, self.left, key == self.focus and n == len(lines) // 2)
+                mark = key == self.focus and n == len(lines) // 2 and not (side and side.focused)
+                row(y, line, self.left, mark)
                 y += 1
         if not self.messages:
-            row(y, MUTED + clip(self.error or '대화가 기록되기를 기다리는 중…', self.width), self.left)
+            row(
+                y,
+                MUTED + clip(self.error or '대화가 기록되기를 기다리는 중…', self.width),
+                self.left,
+            )
             y += 1
         while y < h - 1:
             row(y)
             y += 1
-        hints = 'Q/Esc 닫기  / 검색  ↑↓ 스크롤  g/G 처음·끝  Y 복사  T 도구  L 원문  C TeX 복사  [ ] 선택  ± 확대  ? 도움말'
+        hints = 'Q/Esc 닫기  / 검색  ↑↓ 스크롤  g/G 처음·끝  Y 복사  T 전체 기록  Tab 파일  Enter 열기  ? 도움말'
         if cells(hints) > w - 6:
-            hints = 'Q/Esc  / 검색  ↑↓  g/G 처음·끝  Y 복사  T 도구  L TeX  C 복사  ±  ?'
+            hints = 'Q/Esc  / 검색  g/G 처음·끝  Y 복사  T 기록  Tab 파일  Enter 열기  ?'
         if cells(hints) > w - 6:
-            hints = 'Q/Esc  / 검색  g/G 처음·끝  Y 복사  T 도구  ?' if w >= 50 else 'Q/Esc  /  g/G  Y  T  ?'
+            hints = (
+                'Q/Esc  /  g/G  T 기록  Tab 파일  Enter 열기  ?'
+                if w >= 50
+                else 'Q  /  T  Tab  Enter  ?'
+            )
+        if side:
+            sw, sh = w - split - 3, h - 7
+            accent = HEADING if side.focused else MUTED
+            title = clip(side.file.title, sw - 4)
+            right = {3: accent + title + RESET + pos(w - 3, 3) + BODY + '×'}
+            try:
+                lines, img = side.content(sw, sh, self.cw, self.ch)
+                for index, value in enumerate(lines):
+                    right[index + 4] = value
+                if img:
+                    x = split + 2 + (sw - img[0]) // 2
+                    graphic('sidebar', img, x, 4 + (sh - img[1]) // 2, retained_side)
+                right[h - 2] = side.footer(sw)
+            except Exception as exc:
+                right[4] = EMPH + clip('미리보기 오류 · ' + str(exc), sw)
+            for sy in range(3, h - 1):
+                side_rows[sy] = (
+                    accent
+                    + '│'
+                    + RESET
+                    + pos(split + 2, sy)
+                    + right.get(sy, '')
+                    + RESET
+                    + pos(w, sy)
+                    + BORDER
+                    + '│'
+                    + RESET
+                )
+            hints = 'Esc 파일 닫기  Tab 대화 전환  < > 폭  ↑↓ 스크롤  ←→ 이동  ? 도움말  Q 종료'
+            if not side.focused:
+                hints = 'Esc 파일 닫기  Tab 파일 전환  ↑↓ 대화  Enter 열기  ? 도움말  Q 종료'
+            if w < 80:
+                hints = (
+                    'Esc 닫기  Tab 전환  < > 폭  ↑↓  ←→  Q 종료'
+                    if split > 1
+                    else 'Esc 닫기  ↑↓  ←→  Q'
+                )
         foot = (
-            '/ ' + self.search + '▏' if self.search is not None else self.status or self.error or hints
+            '/ ' + self.search + '▏'
+            if self.search is not None
+            else self.status or self.error or hints
         )
         row(h - 1, (EMPH if self.status or self.error else MUTED) + clip(foot, w - 5))
         out = [BEGIN]
@@ -523,10 +800,22 @@ class View:
         for y, v in rows.items():
             if self.prev.get(y) != v:
                 if y in retained_rows:
-                    # A full-row erase can remove the overlaid Kitty image.
-                    out.append(pos(2, y) + (HEADING + '›' + RESET if v.endswith('›' + RESET) else ' '))
-                    continue
-                out.extend([pos(1, y), '\033[2K', v])
+                    # Don't erase a row occupied by a retained Kitty placement.
+                    out.append(
+                        pos(2, y) + (HEADING + '›' + RESET if v.endswith('›' + RESET) else ' ')
+                    )
+                elif y in side_rows:
+                    if split > 1:
+                        out.extend([pos(1, y), ' ' * (split - 1), pos(1, y), v])
+                else:
+                    out.extend([pos(1, y), '\033[2K', v])
+        for y, v in side_rows.items():
+            if self.side_prev.get(y) != v:
+                if y in retained_side:
+                    out.append(pos(split, y) + (HEADING if side.focused else MUTED) + '│' + RESET)
+                else:
+                    out.extend([pos(split, y), ' ' * (w - split), pos(split, y), v])
+        self.side_prev = side_rows
         out.extend(commands)
         out.extend([pos(1, 1), END])
         write(''.join(out))
@@ -535,6 +824,8 @@ class View:
         self.dirty = False
 
     def close(self):
+        if self.sidebar:
+            self.sidebar.close()
         self.renderer.close()
         write(BEGIN + ''.join(delete(i) for i in self.active.values()) + RESET + OUT + END)
         self.src.close()
@@ -547,7 +838,9 @@ def parse(data):
             if mouse:
                 btn, x, y, state = mouse.groups()
                 if state == 'M' and btn in ('0', '64', '65'):
-                    yield {'64': 'wheelup', '65': 'wheeldown', '0': 'click:' + y}[btn]
+                    yield {'64': 'wheelup', '65': 'wheeldown', '0': 'click'}[
+                        btn
+                    ] + ':' + x + ':' + y
                 data = data[mouse.end() :]
                 continue
             match = re.match(r'\033(?:\[[0-?]*[ -/]*[@-~]|O.)', data)
