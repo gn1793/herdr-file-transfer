@@ -13,6 +13,6 @@
     "install:cli": "node install.mjs",
     "install:standalone": "node install.mjs --no-shortcut",
     "test": "node --test tests/*.test.mjs",
-    "test:viewer": "cd features/rich-viewer && python3 -B -m unittest markdown_tests source_tests viewer_tests"
+    "test:viewer": "cd features/rich-viewer && python3 -B -m unittest markdown_tests source_tests viewer_tests file_preview_tests"
   }
 }

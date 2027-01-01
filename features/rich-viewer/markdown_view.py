@@ -2,8 +2,16 @@
 
 import re
 import unicodedata as ud
+from urllib.parse import unquote
 
 RESET = '\x1b[0m'
+FILE_EXTENSIONS = frozenset("""
+png jpg jpeg gif webp bmp tif tiff heic heif avif svg pdf csv tsv md markdown mdx
+txt text log py pyw pyx ipynb js jsx mjs cjs ts tsx json jsonl ndjson yaml yml
+toml css scss html htm xml sql sh bash zsh fish ps1 c cc cpp cxx h hpp m mm swift
+java kt kts go rs rb pl php r lua jl scala tex rst ini cfg conf diff patch gradle
+vue svelte dockerfile makefile
+""".split())
 
 
 def _color(r, g, b, attr=''):
@@ -361,6 +369,58 @@ def _paragraph(text, width, base):
         yield from _wrap(_runs(text, base), width)
 
 
+_file_hint = re.compile(r'(?:\.|%2[eE])(?:\w|%)|(?:Makefile|Dockerfile|README|LICENSE)\b')
+_attachment_tag = re.compile(
+    r'<(?P<tag>file|image)\b[^<>]*?\bpath="(?P<path>[^"<>\n]+)"[^<>]*>(?:</(?P=tag)>)?')
+_file_token = re.compile(
+    r'\[[^\[\]]*\]\((?P<link>[^()]*(?:\([^()]*\)[^()]*)*)\)'
+    r'|' + _attachment_tag.pattern +
+    r'|<(?P<angle>[^<>]+)>|`(?P<code>[^`]+)`'
+    r'|"(?P<quoted>[^"]+)"'
+    r'|(?P<bare>[^\s`"\'<>\[\](),;|]+)')
+_location = re.compile(r'(?::\d+(?::\d+)?|#L?\d+(?:-L?\d+)?)$')
+_particle = re.compile(r'(?:은|는|을|를|이|가|과|와|에서|으로|로|에|도|입니다)$')
+_command = re.compile(r'(?:cat|head|tail|less|open|vim|rm|python3?|sh|bash|node) +|\S+ +(?:[.~]?/|--?)')
+
+
+def _file_path(ref):
+    path = unquote(ref)
+    if path.startswith('file:///'):
+        return path[7:]
+    if path.startswith(('sandbox:/', 'file:/')):
+        return path.split(':', 1)[1]
+    return path.removeprefix('./')
+
+
+def _file_links(text):
+    """Find local references, consuming whole links so URL labels never become files."""
+    for match in _file_token.finditer(text):
+        if match['link'] is not None:
+            ref = re.sub(r''' +(?:"[^"]*"|'[^']*')$''', '', match['link'].strip())
+            if ref.startswith('<') and ref.endswith('>'):
+                ref = ref[1:-1]
+        elif match['bare']:
+            ref = _particle.sub('', match['bare'].strip('*').rstrip('.!?。'))
+        else:
+            ref = match['path'] or match['angle'] or match['code'] or match['quoted']
+            if match['code'] and _command.match(ref):
+                continue  # Shell snippets like `cat ./data.csv` are not attachments.
+        if not ref or len(ref) > 4096:
+            continue
+        ref = _location.sub('', ref)
+        path = _file_path(ref)
+        if (path.startswith('//') or any(c in path for c in ':?*|\\<>\t\n\r')
+                or _unsafe.search(path)):
+            continue
+        name = path.rsplit('/', 1)[-1]
+        stem, _, ext = name.rpartition('.')
+        if not (stem and ext.lower() in FILE_EXTENSIONS):
+            if name not in ('Makefile', 'Dockerfile', 'README', 'LICENSE') or match['bare']:
+                continue
+        kind, value = ('image', ref) if match['tag'] == 'image' else ('file', (name, ref))
+        yield match, path, (kind, value)
+
+
 def layout(role, text, width):
     """Return (kind, body) rows for a single message. No file or network I/O."""
     width = max(1, int(width))
@@ -370,11 +430,32 @@ def layout(role, text, width):
     user = role == 'user'
     base = SKY if user else MUTED if role == 'tool' else BODY
     rows = []
+    chat = role in ('user', 'assistant')
+    files = set()
+    images = set()
 
     def put(body, align=True):
         if user and body and align:
             body = ' ' * (width - cells(body)) + body
         rows.append(('line', body))
+
+    def attachments(body):
+        # Keep prose and tables intact. Replace attachment-only lines with their
+        # clickable rows, without repeating the label or the full file path.
+        found = []
+        if not chat or not _file_hint.search(body):
+            return found, False
+        previous = 0
+        only_files = True
+        for match, key, item in _file_links(body):
+            if body[previous:match.start()].strip(' *-,|·'):
+                only_files = False
+            previous = match.end()
+            seen = images if item[0] == 'image' else files
+            if key not in seen:
+                seen.add(key)
+                found.append(item)
+        return found, previous and only_files and not body[previous:].strip(' *-,|·')
 
     lines = text.expandtabs(4).split('\n')
     i = 0
@@ -429,14 +510,26 @@ def layout(role, text, width):
                     i += 1
                 for body in _table(table, spec, width, base):
                     put(body)
+                for row in table:
+                    for cell in row:
+                        rows.extend(attachments(cell)[0])
                 continue
         for kind, body, i in _atoms(lines, i):
             if kind == 'text':
-                for wrapped in _paragraph(body, width, base):
-                    put(wrapped)
+                links, standalone = attachments(body)
+                if not standalone:
+                    if links and '<' in body:
+                        body = _attachment_tag.sub('', body).strip()
+                    for wrapped in _paragraph(body, width, base):
+                        put(wrapped)
+                rows.extend(links)
             else:
+                if kind == 'image' and len(body) <= 4096:
+                    images.add(_file_path(body))
                 rows.append((kind, body))
         i += 1
+    if files and images:
+        rows = [(k, v) for k, v in rows if k != 'file' or _file_path(v[1]) not in images]
     if rows and rows[-1] == ('line', ''):
         rows.pop()
     return rows

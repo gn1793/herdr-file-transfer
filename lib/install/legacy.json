@@ -8,7 +8,11 @@
       "315c30806cbfeb6fd4506e1e933fcbce3cf263375233627cf572b2e146f86ea8"
     ],
     "cli/tui.mjs": [
-      "bbea3277b83c2943356dc26617c9fe988e82aeef3763473441512849ce2958cb"
+      "bbea3277b83c2943356dc26617c9fe988e82aeef3763473441512849ce2958cb",
+      "16ede930355d1e5868f4988491f9f9f78c71527c7f587038913d9f0befa2598b"
+    ],
+    "cli/queue-view.mjs": [
+      "01d11e9e9f113fad55b530aa23c006f22bf446b882e97fdb65ba866d43e96a7d"
     ]
   },
   "rich-viewer": {
@@ -40,7 +44,12 @@
       "14f2618c511ef73c3a3650f94dde66bdbc97c1a932f0c65bcb1a1d5bb5da4b3f"
     ],
     "hrv-image": [
-      "122511efce8cb343b8f4d9595174ca03d79b0c037cc454c7578bf0dad4d19df2"
+      "122511efce8cb343b8f4d9595174ca03d79b0c037cc454c7578bf0dad4d19df2",
+      "9d44f0e14c2449caafdbdc377ec0a233ad09aba91b620b181d7df2c569abb0f1",
+      "3e8e904ad66b8558044f068f0211ef3b689b024cc08d7dd1e715ac66f6045223"
+    ],
+    "hrv-rust": [
+      "4d39c5dddf25fa4d0ccf876345f1fb22d2287925114593965266ac16f4ba40a1"
     ]
   }
 }

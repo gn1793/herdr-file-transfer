@@ -9,6 +9,8 @@
   "runtime": "herdr-rich-viewer",
   "files": [
     "viewer.py",
+    "sidebar.py",
+    "file_preview.py",
     "source.py",
     "markdown_view.py",
     "demo.py",
